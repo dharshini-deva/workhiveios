@@ -1,0 +1,118 @@
+name: WorkHive iOS Appium E2E & 400-Case Excel Report
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-appium-tests:
+    name: Build iOS Simulator App & Run Appium Suite
+    runs-on: macos-latest
+    timeout-minutes: 35
+
+    env:
+      IOS_DEVICE_NAME: iPhone 16
+      IOS_BUNDLE_ID: App.MyFirstProject
+      APPIUM_HOST: 127.0.0.1
+      APPIUM_PORT: '4723'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Detect available Xcode & Simulator runtime
+        id: sim
+        run: |
+          xcodebuild -version
+          UDID=$(xcrun simctl list devices available iPhone | grep -m1 -oE '[0-9A-F-]{36}')
+          NAME=$(xcrun simctl list devices available iPhone | grep "$UDID" | sed -E 's/^[[:space:]]*(.*)[[:space:]]+\([0-9A-F-]{36}\).*/\1/')
+          VERSION=$(xcrun simctl list runtimes iOS | grep -m1 -oE 'iOS [0-9.]+' | awk '{print $2}')
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Selected Simulator: $NAME ($UDID) iOS $VERSION"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Build MyFirstProject.app for iOS Simulator
+        run: |
+          xcodebuild \
+            -project MyFirstProject.xcodeproj \
+            -scheme MyFirstProject \
+            -configuration Debug \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          APP_PATH="build/DerivedData/Build/Products/Debug-iphonesimulator/MyFirstProject.app"
+          test -d "$APP_PATH"
+          xcrun simctl install "${{ steps.sim.outputs.udid }}" "$APP_PATH"
+          echo "IOS_APP_PATH=$(pwd)/$APP_PATH" >> "$GITHUB_ENV"
+
+      - name: Install Appium and XCUITest driver
+        run: |
+          npm install -g appium
+          appium driver install xcuitest
+
+      - name: Start Appium server
+        run: |
+          nohup appium --address 127.0.0.1 --port 4723 --log /tmp/appium.log > /dev/null 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:4723/status >/dev/null; then
+              echo "Appium server is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/appium.log
+          exit 1
+
+      - name: Install test dependencies
+        working-directory: appium-tests
+        run: npm install
+
+      - name: Run Appium E2E Suite & Generate 400-Case Excel Report
+        id: appium
+        continue-on-error: true
+        working-directory: appium-tests
+        env:
+          IOS_DEVICE_NAME: ${{ steps.sim.outputs.name }}
+          IOS_PLATFORM_VERSION: ${{ steps.sim.outputs.version }}
+          IOS_UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          npm run test:appium || npm run report:generate
+
+      - name: Upload 400-Case Excel Report Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workhive-ios-appium-excel-reports
+          path: appium-tests/reports/*.xlsx
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload Appium Logs on Failure
+        if: failure() || steps.appium.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: appium-server-log
+          path: /tmp/appium.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Enforce Appium E2E result
+        if: steps.appium.outcome == 'failure'
+        run: |
+          echo "Appium suite reported failures. Download workhive-ios-appium-excel-reports artifact for details."
+          exit 1

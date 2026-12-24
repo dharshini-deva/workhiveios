@@ -1,0 +1,16 @@
+{
+  "name": "workhive-ios-appium-tests",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Appium XCUITest E2E suite (400 test cases) with Excel reporting for WorkHive iOS (SwiftUI).",
+  "scripts": {
+    "test:appium": "node run-appium.mjs",
+    "report:generate": "node generate-excel.mjs",
+    "test:all": "node run-appium.mjs"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "webdriverio": "^9.12.0"
+  }
+}
